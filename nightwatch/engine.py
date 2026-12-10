@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import asyncio
-import copy
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from .ordering import DEFAULT_GAP_TIMEOUT_MS, OrderedStream
 from .rules import _get_fact, all_used_facts, compile_rules, evaluate
-from .schemas import MONEY_IN, MONEY_OUT, _dt
+from .validation import MONEY_IN, MONEY_OUT, _dt
 
 @dataclass
 class Night:
@@ -19,57 +18,28 @@ class Night:
     gap_ms: int
     capacity: int
     history: dict[int,dict]=field(default_factory=dict)
-    responses: dict[int,tuple[int,dict,str]]=field(default_factory=dict)
-    pending: dict[int,tuple[dict,asyncio.Future]]=field(default_factory=dict)
-    next_seq: int=2
+    stream: OrderedStream=field(default_factory=OrderedStream)
     frozen: set[str]=field(default_factory=set)
     holds: dict[int,dict]=field(default_factory=dict)
     hold_used: dict[str,int]=field(default_factory=lambda:defaultdict(int))
     confirmed_fraud: set[str]=field(default_factory=set)
-    lock: asyncio.Lock=field(default_factory=asyncio.Lock)
-    condition: asyncio.Condition=field(default_factory=asyncio.Condition)
-    worker: asyncio.Task|None=None
+
+    def __post_init__(self):
+        self.stream=OrderedStream(gap_ms=self.gap_ms or DEFAULT_GAP_TIMEOUT_MS)
+
+    @property
+    def next_seq(self)->int: return self.stream.next_seq
+
+    @property
+    def responses(self)->dict: return self.stream.responses
 
     def update_rules(self, ruleset):
         self.default=ruleset["default"]
         self.rules=compile_rules(ruleset)
 
     async def enqueue(self,event:dict):
-        seq=event["seq"]; payload=json.dumps(event,sort_keys=True,separators=(",",":"),ensure_ascii=False)
-        if seq in self.responses:
-            status,body,old=self.responses[seq]
-            return (status,body) if old==payload else (409,{"error":"PAYLOAD_MISMATCH"})
-        if seq < self.next_seq: return 409,{"error":"STALE_SEQ"}
-        if seq in self.pending:
-            old, fut=self.pending[seq]
-            return (await asyncio.shield(fut)) if old==event else (409,{"error":"PAYLOAD_MISMATCH"})
-        fut=asyncio.get_running_loop().create_future(); self.pending[seq]=(copy.deepcopy(event),fut)
-        async with self.condition: self.condition.notify_all()
-        if not self.worker or self.worker.done(): self.worker=asyncio.create_task(self._run())
-        try: return await asyncio.wait_for(asyncio.shield(fut),timeout=7.8)
-        except asyncio.TimeoutError: return 503,{"error":"PROCESSING_TIMEOUT"}
-
-    async def _run(self):
-        while self.pending:
-            async with self.lock:
-                if self.next_seq in self.pending:
-                    e,fut=self.pending.pop(self.next_seq)
-                    try: status,body=self.process(e)
-                    except Exception:
-                        status,body=500,{"error":"INTERNAL_ERROR"}
-                    payload=json.dumps(e,sort_keys=True,separators=(",",":"),ensure_ascii=False)
-                    self.responses[e["seq"]]=(status,copy.deepcopy(body),payload)
-                    self.next_seq=e["seq"]+1
-                    if not fut.done(): fut.set_result((status,body))
-                    continue
-                next_available=min(self.pending)
-                wait=self.gap_ms/1000
-            try:
-                async with self.condition:
-                    await asyncio.wait_for(self.condition.wait(),timeout=wait)
-            except asyncio.TimeoutError:
-                async with self.lock:
-                    if self.pending and self.next_seq not in self.pending: self.next_seq=min(self.pending)
+        """Hand a delivery to the ordered stream and await its response."""
+        return await self.stream.submit(event,self.process)
 
     def process(self,event:dict)->tuple[int,dict]:
         typ=event["type"]
@@ -91,9 +61,9 @@ class Night:
             self.history[event["seq"]]=event; return 200,ack()
         account=event["account_id"]; amount=event["amount"]
         if account in self.frozen:
-            body=base_response("DECLINE","ACCOUNT_FROZEN",f"Account {account} is frozen.")
+            body=base_response("DECLINE","ACCOUNT_FROZEN",f"Account {account} is frozen.",self.balances[account])
         elif self.balances[account] < amount:
-            body=base_response("DECLINE","INSUFFICIENT_FUNDS",f"Available balance is lower than {amount}.")
+            body=base_response("DECLINE","INSUFFICIENT_FUNDS",f"Available balance is lower than {amount}.",self.balances[account])
         else:
             rule_result,_=evaluate(event,self)
             decision=rule_result["decision"]; reason_codes=rule_result["reason_codes"]
@@ -134,4 +104,7 @@ class Night:
         hold["open"]=False
 
 def ack(): return {"decision":"ACK","reason_codes":["NONE"],"matched_rules":[],"actions":[]}
-def base_response(decision,reason,explanation): return {"decision":decision,"reason_codes":[reason],"matched_rules":[],"actions":[],"explanation":explanation}
+def base_response(decision,reason,explanation,balance_after=None):
+    body={"decision":decision,"reason_codes":[reason],"matched_rules":[],"actions":[],"explanation":explanation}
+    if balance_after is not None: body["balance_after"]=balance_after
+    return body
