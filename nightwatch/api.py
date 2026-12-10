@@ -5,9 +5,10 @@ import copy
 import json
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from .engine import Night, ack
+from .frontend import HTML_PAGE
 from .ordering import canonical_payload
 from .rules import compile_rules
 from .validation import MONEY, validate
@@ -22,7 +23,7 @@ NIGHT_RETENTION_S = 30 * 60
 
 @app.get("/")
 async def root():
-    return {"name": "Night Watch API", "status": "ok", "health": "/health", "docs": "/docs"}
+    return HTMLResponse(HTML_PAGE)
 
 
 @app.get("/health")
