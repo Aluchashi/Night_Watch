@@ -6,7 +6,7 @@ import unicodedata
 from typing import Any
 
 from .features import FEATURES, feature_value
-from .schemas import _dt, _path
+from .validation import MONEY_OUT, _dt, _path
 
 def _aliases() -> dict[str, str]:
     """Phrase inventory for the documented desk vocabulary."""

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from .schemas import OUT_TYPES, _dt, _path
+from .validation import OUT_TYPES, _dt, _path
 
 @dataclass(frozen=True)
 class Feature:
