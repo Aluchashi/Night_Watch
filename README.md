@@ -112,6 +112,7 @@ python tests/run_all.py
 - A deterministic English rule-text translator (`nightwatch/parser.py`), rule evaluator and feature calculator are included. The translator follows the desk conventions of Rule Language §1.7: it protects quoted values, value lists, boundary phrases and parentheses, splits the condition into an all/any/not tree, and recognises each leaf's keyword (features are matched by what they count, their event kinds, window, filter and whether the current event counts). A leaf that matches no keyword reads an undefined (always missing) fact instead of failing the ruleset. Hidden nights use other wording, so extend the recognisers when a new phrasing turns up.
 - No AI service/API is required by this implementation.
 
+<<<<<<< Updated upstream
 ## Deploy on Render
 
 All state of a night lives in the memory of one process, so the service
@@ -139,6 +140,15 @@ never seen the night's `SESSION_START`.
 
 Never run more than one worker or instance: a second one would not see the
 first one's nights.
+=======
+## Deployment
+
+- Public API base URL: <https://night-watch-uy1n.onrender.com>
+- Health check: <https://night-watch-uy1n.onrender.com/health>
+- Decision endpoint: `POST https://night-watch-uy1n.onrender.com/decide`
+
+Use the public API base URL when submitting the service. Keep the health check available throughout evaluation.
+>>>>>>> Stashed changes
 
 ## Before deployment
 
