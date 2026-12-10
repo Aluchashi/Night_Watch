@@ -457,10 +457,11 @@ def evaluate(event: dict, night: "Night") -> tuple[dict,list[dict]]:
             if rule["stop"]: break
     return {"decision":decision,"reason_codes":reasons or [reason],"matched_rules":matched,"freeze":freeze_any}, night.rules
 
-def all_used_facts(rules: list[dict]) -> set[str]:
-    result=set()
+def all_used_facts(rules: list[dict]) -> list[str]:
+    result=[]; seen=set()
     def walk(c):
-        if "fact" in c: result.add(c["fact"])
+        if "fact" in c and c["fact"] not in seen:
+            seen.add(c["fact"]); result.append(c["fact"])
         for k in ("all","any"):
             for x in c.get(k,[]): walk(x)
         if "not" in c: walk(c["not"])
@@ -565,8 +566,14 @@ class Night:
             elif decision=="HOLD":
                 self.balances[account]-=amount; self.hold_used[hour]+=1
                 self.holds[event["seq"]]={"account_id":account,"amount":amount,"event":event,"open":True,"hour":hour}
-            facts={k:_get_fact(k,event,self) for k in all_used_facts(self.rules)}
-            body={"decision":decision,"reason_codes":reason_codes,"matched_rules":rule_result["matched_rules"],"actions":actions,"balance_after":self.balances[account],"facts":facts,"explanation":f"{decision} by matched rules {rule_result['matched_rules']} with reason {reason_codes}."}
+            fact_names=[k for k in all_used_facts(self.rules) if not k.startswith("event.")]
+            facts={k:_get_fact(k,event,self) for k in fact_names}
+            fact_text=", ".join(f"{k}={json.dumps(v,ensure_ascii=False,separators=(',',':'))}" for k,v in facts.items())
+            if rule_result["matched_rules"]:
+                explanation=f"{decision} by {rule_result['matched_rules'][-1]} ({reason_codes[-1]}); facts: {fact_text}."
+            else:
+                explanation=f"{decision} by default ({reason_codes[-1]}); facts: {fact_text}."
+            body={"decision":decision,"reason_codes":reason_codes,"matched_rules":rule_result["matched_rules"],"actions":actions,"balance_after":self.balances[account],"facts":facts,"explanation":explanation}
         self.history[event["seq"]]=event
         if typ=="TRANSFER" and event.get("rail")=="INTERNAL" and body["decision"]=="APPROVE":
             self.balances[event["counterparty"]["account_id"]]+=amount
