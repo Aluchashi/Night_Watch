@@ -1,0 +1,24 @@
+# Render Blueprint for the Night Watch API.
+#
+# Night Watch keeps every night's state (balances, history, holds, buffered
+# events) in the memory of ONE process, so it must run as a single,
+# always-running instance:
+#   - exactly one instance (no autoscaling, no extra workers),
+#   - never scaled to zero while the grader runs (see README "Deploy on Render").
+# Serverless hosts (Vercel, Lambda) start a fresh instance per burst of
+# requests and lose the night: most requests then get UNKNOWN_SESSION.
+services:
+  - type: web
+    name: night-watch
+    runtime: python
+    plan: free            # free sleeps after 15 min idle; use "starter" (always on) or keep it awake
+    region: singapore     # closest Render region to Bangladesh
+    branch: main
+    autoDeploy: true      # no commits after the 10 PM lock, so this cannot redeploy during grading
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1 --timeout-keep-alive 75
+    healthCheckPath: /health
+    numInstances: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8

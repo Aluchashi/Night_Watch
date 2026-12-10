@@ -112,6 +112,34 @@ python tests/run_all.py
 - A deterministic English rule-text translator (`nightwatch/parser.py`), rule evaluator and feature calculator are included. The translator follows the desk conventions of Rule Language §1.7: it protects quoted values, value lists, boundary phrases and parentheses, splits the condition into an all/any/not tree, and recognises each leaf's keyword (features are matched by what they count, their event kinds, window, filter and whether the current event counts). A leaf that matches no keyword reads an undefined (always missing) fact instead of failing the ruleset. Hidden nights use other wording, so extend the recognisers when a new phrasing turns up.
 - No AI service/API is required by this implementation.
 
+## Deploy on Render
+
+All state of a night lives in the memory of one process, so the service
+must run as **one always-running instance**. Serverless hosting does not
+work: on Vercel, 93 of 100 concurrent requests across 5 nights got
+`400 UNKNOWN_SESSION`, because each burst started fresh instances that had
+never seen the night's `SESSION_START`.
+
+1. On render.com: **New → Blueprint**, pick this repository. Render reads
+   `render.yaml` (Python 3.12, `uvicorn main:app --workers 1`, health check
+   `/health`, Singapore region, one instance).
+2. Wait for the deploy, then check `https://<service>.onrender.com/health`
+   returns `{"status":"ok"}`.
+3. Keep it awake. The free plan stops after 15 minutes without traffic and
+   then needs about a minute to wake, longer than the grader's 8 s request
+   limit, and a restart loses any night in progress. Either switch the
+   service to the paid *Starter* plan (always on), or add a free monitor
+   (for example UptimeRobot, HTTP, every 5 minutes) on `/health` and leave
+   it running until 12 December, 10:00 PM.
+4. Replay Night 0 against the live URL:
+
+   ```powershell
+   $env:NIGHT_WATCH_URL="https://<service>.onrender.com"; python check_night0.py
+   ```
+
+Never run more than one worker or instance: a second one would not see the
+first one's nights.
+
 ## Before deployment
 
 Create a new GitHub repository after the problem release, commit the work during the contest, deploy this service to a public HTTPS host, and keep it available throughout evaluation. Add the deployed URL and commit hash to the submission. AI coding assistants used: OpenAI Codex and Claude.
