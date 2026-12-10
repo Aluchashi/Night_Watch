@@ -13,6 +13,16 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 
 The service exposes `GET /health` and `POST /decide`. Per-session balances, rule state, event history, duplicate responses and holds are kept in process memory. Keep a single service process for a night; state is lost if the process restarts.
 
+## Code layout
+
+- `main.py`: Uvicorn entry point (`main:app`).
+- `nightwatch/api.py`: FastAPI endpoints and session registry.
+- `nightwatch/schemas.py`: event constants and request validation.
+- `nightwatch/features.py`: history-based feature calculations.
+- `nightwatch/rules.py`: English rule translation and evaluation.
+- `nightwatch/engine.py`: per-night ordering, ledger, holds and account state.
+- `check_night0.py`: replays the supplied sample against the running API.
+
 ## Replay the supplied Night 0 JSON
 
 With the API running on `http://127.0.0.1:8000`, run:
