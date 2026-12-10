@@ -27,7 +27,7 @@ session has to keep moving.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 __all__ = [
@@ -277,8 +277,13 @@ def validate(event: Any) -> str | None:
                     _fail("MISSING_FIELD")
                 if not isinstance(value, expected):
                     _fail("INVALID_FIELD")
-                if name == "first_seen" and not re.fullmatch(DATE_PATTERN, value):
-                    _fail("INVALID_FIELD")
+                if name == "first_seen":
+                    if not re.fullmatch(DATE_PATTERN, value):
+                        _fail("INVALID_FIELD")
+                    try:
+                        date.fromisoformat(value)  # 2026-02-30 matches the pattern but is no date
+                    except ValueError:
+                        _fail("INVALID_FIELD")
 
         if typ in MONEY:
             if not isinstance(event["account_id"], str):
@@ -292,15 +297,15 @@ def validate(event: Any) -> str | None:
         if typ == "LOGIN" and type(event.get("success")) is not bool:
             _fail("INVALID_FIELD")
         if typ == "ANALYST_VERDICT":
-            if type(event["ref_seq"]) is not int or event["verdict"] not in VERDICTS:
+            if type(event["ref_seq"]) is not int or event["ref_seq"] < 1 or event["verdict"] not in VERDICTS:
                 _fail("INVALID_FIELD")
 
         for key in _STRING_FIELDS:
             if key in event and event[key] is not None and not isinstance(event[key], str):
                 _fail("INVALID_FIELD")
 
-        if typ == "ANALYST_VERDICT" and event["ref_seq"] >= event["seq"]:
-            _fail("INVALID_FIELD")
+        # A verdict about a seq that is "still in the future" is valid and has
+        # no money effect (Problem Statement §10.4), so ref_seq >= seq is allowed.
     except ValidationError as exc:
         return exc.code
     return None
