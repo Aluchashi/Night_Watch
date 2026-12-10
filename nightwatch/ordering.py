@@ -44,8 +44,14 @@ PROCESS_TIMEOUT_S = 7.5
 
 
 def canonical_payload(event: dict) -> str:
-    """Stable serialization used to compare two deliveries of one ``seq``."""
-    return json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """Stable serialization used to compare two deliveries of one ``seq``.
+
+    ``received_at`` is left out: it is when the bank's server received that
+    copy, so a second copy of the same event may carry a later one, and no
+    rule or pipeline step uses it (Problem Statement §7.2).
+    """
+    body = {k: v for k, v in event.items() if k != "received_at"}
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 @dataclass
@@ -60,8 +66,6 @@ class OrderedStream:
     payloads: dict[int, str] = field(default_factory=dict)
     #: seq -> (event, future, arrival time) of every event that is buffered but not processed.
     pending: dict[int, tuple[dict, asyncio.Future, float]] = field(default_factory=dict)
-    #: Sequence numbers that were skipped by a gap and must never be processed.
-    skipped: set[int] = field(default_factory=set)
 
     #: Set whenever a new event is buffered, to wake the worker.
     wake: asyncio.Event = field(default_factory=asyncio.Event)
@@ -81,8 +85,8 @@ class OrderedStream:
         return self.payloads[seq] == payload, self.responses[seq]
 
     def is_stale(self, seq: int) -> bool:
-        """True when ``seq`` was already passed over by a gap."""
-        return seq in self.skipped or seq < self.next_seq
+        """True when ``seq`` was already passed over by a gap (or processed)."""
+        return seq < self.next_seq
 
     # -- intake ----------------------------------------------------------
 
@@ -155,11 +159,11 @@ class OrderedStream:
             known_missing_since = min(arrived for _, _, arrived in self.pending.values())
             remaining = known_missing_since + self.gap_ms / 1000 - loop.time()
             if remaining <= 0:
-                lowest = min(self.pending)
-                # Everything between next_seq and the lowest buffered
-                # sequence number is lost for good.
-                self.skipped.update(range(self.next_seq, lowest))
-                self.next_seq = lowest
+                # Everything between next_seq and the lowest buffered sequence
+                # number is lost for good: moving next_seq past it is enough
+                # (is_stale).  Never materialise that range; a seq of 10**12
+                # used to build a set that hung the whole server.
+                self.next_seq = min(self.pending)
                 continue
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=remaining)

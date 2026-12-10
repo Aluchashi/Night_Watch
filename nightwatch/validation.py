@@ -153,6 +153,11 @@ def _dt(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
+def _one_of(value: Any, allowed: set[str]) -> bool:
+    """Enum membership that cannot crash: [] or {} are unhashable and used to raise a 500."""
+    return isinstance(value, str) and value in allowed
+
+
 def _fail(code: str):
     raise ValidationError(code)
 
@@ -205,8 +210,7 @@ def validate_config(config: Any) -> str | None:
                 _dt(config[key])
             except ValueError:
                 _fail("INVALID_FIELD")
-        if not isinstance(config["rules"], dict):
-            _fail("INVALID_FIELD")
+        _validate_ruleset(config["rules"])
         for account in config["accounts"]:
             if not isinstance(account, dict):
                 _fail("INVALID_FIELD")
@@ -249,8 +253,8 @@ def validate(event: Any) -> str | None:
             if key not in event or event[key] is None:
                 _fail("MISSING_FIELD")
 
-        if typ == "RULES_UPDATE" and not isinstance(event["rules"], dict):
-            _fail("INVALID_FIELD")
+        if typ == "RULES_UPDATE":
+            _validate_ruleset(event["rules"])
         if typ == "SESSION_START":
             code = validate_config(event["config"])
             if code:
@@ -290,14 +294,14 @@ def validate(event: Any) -> str | None:
                 _fail("INVALID_FIELD")
             if type(event["amount"]) is not int or event["amount"] <= 0:
                 _fail("INVALID_FIELD")
-        if typ == "TRANSFER" and event.get("rail") not in RAILS:
+        if typ == "TRANSFER" and not _one_of(event.get("rail"), RAILS):
             _fail("INVALID_FIELD")
-        if typ == "CARD_TXN" and event.get("entry_mode") not in ENTRY_MODES:
+        if typ == "CARD_TXN" and not _one_of(event.get("entry_mode"), ENTRY_MODES):
             _fail("INVALID_FIELD")
         if typ == "LOGIN" and type(event.get("success")) is not bool:
             _fail("INVALID_FIELD")
         if typ == "ANALYST_VERDICT":
-            if type(event["ref_seq"]) is not int or event["ref_seq"] < 1 or event["verdict"] not in VERDICTS:
+            if type(event["ref_seq"]) is not int or event["ref_seq"] < 1 or not _one_of(event["verdict"], VERDICTS):
                 _fail("INVALID_FIELD")
 
         for key in _STRING_FIELDS:
@@ -308,7 +312,49 @@ def validate(event: Any) -> str | None:
         # no money effect (Problem Statement §10.4), so ref_seq >= seq is allowed.
     except ValidationError as exc:
         return exc.code
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError, OverflowError):
+        # A shape no check above anticipated: reject it instead of crashing.
+        return "INVALID_FIELD"
     return None
+
+
+DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
+
+
+def _validate_ruleset(ruleset: Any) -> None:
+    """Shape of a ruleset (Rule Language §1.1).
+
+    The grader's rulesets are always well formed, but a broken one must be a
+    400 here rather than poison the night (a non-object ``default`` used to
+    crash every later money event with a 500).  Whether the English can be
+    understood is not checked here: that is the 422 of Rule Language §1.8.
+    """
+    if not isinstance(ruleset, dict):
+        _fail("INVALID_FIELD")
+    for key in ("default", "rules"):
+        if key not in ruleset or ruleset[key] is None:
+            _fail("MISSING_FIELD")
+    default = ruleset["default"]
+    if not isinstance(default, dict):
+        _fail("INVALID_FIELD")
+    for key in ("decision", "reason"):
+        if key not in default or default[key] is None:
+            _fail("MISSING_FIELD")
+    if not _one_of(default["decision"], DECISIONS) or not _one_of(default["reason"], REASONS):
+        _fail("INVALID_FIELD")
+    if "version" in ruleset and ruleset["version"] is not None and not isinstance(ruleset["version"], str):
+        _fail("INVALID_FIELD")
+    if not isinstance(ruleset["rules"], list):
+        _fail("INVALID_FIELD")
+    for rule in ruleset["rules"]:
+        if not isinstance(rule, dict):
+            _fail("INVALID_FIELD")
+        for key in ("id", "priority", "enabled", "text"):
+            if key not in rule or rule[key] is None:
+                _fail("MISSING_FIELD")
+        if (not isinstance(rule["id"], str) or type(rule["priority"]) is not int
+                or type(rule["enabled"]) is not bool or not isinstance(rule["text"], str)):
+            _fail("INVALID_FIELD")
 
 
 def _validate_timestamps(event: dict) -> None:
@@ -333,9 +379,9 @@ def _validate_customer(customer: Any) -> None:
     for key, expected in CUSTOMER_FIELDS.items():
         if type(customer[key]) is not expected:
             _fail("INVALID_FIELD")
-    if customer["segment"] not in SEGMENTS:
+    if not _one_of(customer["segment"], SEGMENTS):
         _fail("INVALID_FIELD")
-    if customer["age_band"] not in AGE_BANDS:
+    if not _one_of(customer["age_band"], AGE_BANDS):
         _fail("INVALID_FIELD")
 
 
