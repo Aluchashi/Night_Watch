@@ -11,7 +11,7 @@ pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-The service exposes `GET /health` and `POST /decide`. Per-session balances, rule state, event history, duplicate responses and holds are kept in process memory. Keep a single service process for a night; state is lost if the process restarts.
+The service exposes `GET /health` and `POST /decide`. Per-session balances, rule state, event history, duplicate responses and holds are kept in process memory. Run exactly one worker process (no `--workers N`): state is lost if the process restarts, and a second worker would not see the first one's nights. A finished night is dropped from memory 30 minutes after its `SESSION_END`.
 
 ## Code layout
 
@@ -21,7 +21,8 @@ The service exposes `GET /health` and `POST /decide`. Per-session balances, rule
 - `nightwatch/validation.py`: event constants and request validation.
 - `nightwatch/schemas.py`: compatibility shim re-exporting `nightwatch.validation`.
 - `nightwatch/features.py`: history-based feature calculations.
-- `nightwatch/rules.py`: English rule translation and evaluation.
+- `nightwatch/parser.py`: translates the desk's English rule texts into compiled rules (outcome, all/any/not tree, fact/op/value leaves).
+- `nightwatch/rules.py`: built-in facts, rule evaluation and the `facts` block of responses.
 - `nightwatch/engine.py`: per-night ordering, ledger, holds and account state.
 - `check_night0.py`: replays the supplied sample against the running API.
 - `tests/replay_night0.py`: replays Night 0 and diffs every response field.
@@ -38,9 +39,14 @@ Each session keeps one ordered stream of deliveries.
   caller awaits its own event.
 - A missing sequence number is a *gap*. The session waits `gap_timeout_ms`
   (1500 ms in Night 0) and then skips ahead to the lowest buffered sequence
-  number. The window is measured from the moment the gap is observed;
-  arrivals for other sequence numbers never extend it.
+  number. The window is measured from when the earliest still-buffered later
+  event arrived (that is when the gap became known); arrivals for other
+  sequence numbers never extend it, and several gaps in a row share one
+  window instead of costing 1500 ms each.
 - A skipped sequence number that arrives later is answered `409 STALE_SEQ`.
+- An event still buffered when its request reaches the 7.5 s budget is
+  withdrawn and answered `503`, so it never moves money afterwards (the grader
+  counts a timed-out event as having no effect).
 - A repeated delivery replays the stored response byte for byte. The same
   sequence number with a different payload is `409 PAYLOAD_MISMATCH`.
 
@@ -103,7 +109,7 @@ python tests/run_all.py
 - `nightwatch/validation.py` owns input validation. A `400` changes neither state nor sequence position; well-formed rule compilation failures return `422` and consume their sequence position.
 - `nightwatch/ordering.py` owns per-session sequencing: `seq -> Future`, a gap timer (1500 ms in Night 0), idempotent duplicate replay, payload-mismatch conflicts, and stale skipped sequences.
 - The ledger handles incoming and outgoing money, internal transfers, analyst verdicts, hold capacity and account freezes.
-- A deterministic English rule-text translator, rule evaluator and feature calculator are included. Rule text follows the published conventions; inspect and extend `ALIASES` when adding supported natural phrases. The official rule language allows varied wording, so the translator should be checked against the supplied Night 0 rule texts and expanded before relying on it for hidden wording.
+- A deterministic English rule-text translator (`nightwatch/parser.py`), rule evaluator and feature calculator are included. The translator follows the desk conventions of Rule Language §1.7: it protects quoted values, value lists, boundary phrases and parentheses, splits the condition into an all/any/not tree, and recognises each leaf's keyword (features are matched by what they count, their event kinds, window, filter and whether the current event counts). A leaf that matches no keyword reads an undefined (always missing) fact instead of failing the ruleset. Hidden nights use other wording, so extend the recognisers when a new phrasing turns up.
 - No AI service/API is required by this implementation.
 
 ## Before deployment

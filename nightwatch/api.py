@@ -12,20 +12,31 @@ from .ordering import canonical_payload
 from .rules import compile_rules
 from .validation import MONEY, validate
 
-app = FastAPI(title="Night Watch", version="1.0.0")
+app = FastAPI(title="Night Watch", version="1.1.0")
 
-NIGHTS: dict[str,Night]={}
-NIGHTS_LOCK=asyncio.Lock()
+NIGHTS: dict[str, Night] = {}
+NIGHTS_LOCK = asyncio.Lock()
+# A finished night is kept for a while so late duplicates still get their stored answer.
+NIGHT_RETENTION_S = 30 * 60
+
 
 @app.get("/")
 async def root():
     return {"name": "Night Watch API", "status": "ok", "health": "/health", "docs": "/docs"}
 
+
 @app.get("/health")
-async def health(): return {"status":"ok"}
+async def health():
+    return {"status": "ok"}
+
+
+def _forget(sid: str, night: Night) -> None:
+    if NIGHTS.get(sid) is night:
+        del NIGHTS[sid]
+
 
 @app.post("/decide")
-async def decide(request:Request):
+async def decide(request: Request):
     """Decide one delivery.
 
     A validation failure answers 400 and never changes session state and
@@ -33,49 +44,59 @@ async def decide(request:Request):
     answers 422; the sequence number is consumed because the delivery
     itself was well formed.
     """
-    try: event=await request.json()
-    except Exception: return JSONResponse({"error":"MALFORMED_JSON"},status_code=400)
-    err=validate(event)
-    if err: return JSONResponse({"error":err},status_code=400)
-    sid=event["session_id"]; typ=event["type"]
-    if typ=="SESSION_START":
-        if event["seq"]!=1: return JSONResponse({"error":"INVALID_FIELD"},status_code=400)
-        c=event["config"]
-        try:
-            balances={x["account_id"]:x["balance"] for x in c["accounts"]}
-            rules=compile_rules(c["rules"]); default=c["rules"]["default"]
-        except Exception:
-            # Failed compilation still creates an initialized night without active rules.
-            try:
-                balances={x["account_id"]:x["balance"] for x in c["accounts"]}; default=c["rules"]["default"]
-                rules=[]; compilation_failed=True
-            except Exception: return JSONResponse({"error":"INVALID_FIELD"},status_code=400)
-        else: compilation_failed=False
-        async with NIGHTS_LOCK:
-            if sid in NIGHTS:
-                # A repeated start replays the stored answer; a different
-                # payload for the same sequence number is a conflict.
-                old=NIGHTS[sid].stream.responses.get(1)
-                canonical=canonical_payload(event)
-                if old and NIGHTS[sid].stream.payloads.get(1)==canonical:
-                    return JSONResponse(old[1],status_code=old[0])
-                return JSONResponse({"error":"PAYLOAD_MISMATCH"},status_code=409)
-            n=Night(sid,c,balances,default,rules,int(c["gap_timeout_ms"]),int(c["hold_capacity_per_hour"]))
-            NIGHTS[sid]=n
-            response=ack(); canonical=canonical_payload(event)
-            body={"error":"COMPILATION_FAILED"} if compilation_failed else response
-            n.stream.remember(1,422 if compilation_failed else 200,body,canonical)
-            n.stream.payloads[1]=canonical
-            n.history[1]=copy.deepcopy(event); n.stream.next_seq=2
-        return JSONResponse(body,status_code=422 if compilation_failed else 200)
-    night=NIGHTS.get(sid)
-    if not night: return JSONResponse({"error":"UNKNOWN_SESSION"},status_code=400)
+    try:
+        event = json.loads(await request.body())
+    except Exception:
+        return JSONResponse({"error": "MALFORMED_JSON"}, status_code=400)
+    err = validate(event)
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
+    sid = event["session_id"]
+    typ = event["type"]
+    if typ == "SESSION_START":
+        return await _start(event)
+    night = NIGHTS.get(sid)
+    if not night:
+        return JSONResponse({"error": "UNKNOWN_SESSION"}, status_code=400)
     if typ in MONEY:
-        if event["account_id"] not in night.balances: return JSONResponse({"error":"UNKNOWN_ACCOUNT"},status_code=400)
-        if typ=="TRANSFER" and event["rail"]=="INTERNAL" and event["counterparty"]["account_id"] not in night.balances:
-            return JSONResponse({"error":"UNKNOWN_ACCOUNT"},status_code=400)
-    return await _as_response(night,event)
+        if event["account_id"] not in night.balances:
+            return JSONResponse({"error": "UNKNOWN_ACCOUNT"}, status_code=400)
+        if typ == "TRANSFER" and event["rail"] == "INTERNAL" and event["counterparty"]["account_id"] not in night.balances:
+            return JSONResponse({"error": "UNKNOWN_ACCOUNT"}, status_code=400)
+    status, body = await night.enqueue(event)
+    if typ == "SESSION_END" and night.ended:
+        asyncio.get_running_loop().call_later(NIGHT_RETENTION_S, _forget, sid, night)
+    return JSONResponse(body, status_code=status)
 
-async def _as_response(night,event):
-    status,body=await night.enqueue(event)
-    return JSONResponse(body,status_code=status)
+
+async def _start(event: dict) -> JSONResponse:
+    sid = event["session_id"]
+    if event["seq"] != 1:
+        return JSONResponse({"error": "INVALID_FIELD"}, status_code=400)
+    canonical = canonical_payload(event)
+    async with NIGHTS_LOCK:
+        existing = NIGHTS.get(sid)
+        if existing:
+            # A repeated start replays the stored answer (422 included); a
+            # different payload for the same sequence number is a conflict.
+            old = existing.stream.responses.get(1)
+            if old and existing.stream.payloads.get(1) == canonical:
+                return JSONResponse(old[1], status_code=old[0])
+            return JSONResponse({"error": "PAYLOAD_MISMATCH"}, status_code=409)
+        c = event["config"]
+        balances = {a["account_id"]: a["balance"] for a in c["accounts"]}
+        try:
+            rules = compile_rules(c["rules"])
+            status, body = 200, ack()
+        except Exception:
+            # The night exists with its accounts but no rules: every event gets the default.
+            rules = []
+            status, body = 422, {"error": "COMPILATION_FAILED"}
+        default = c["rules"].get("default") if isinstance(c["rules"], dict) else None
+        night = Night(sid, c, balances, default or {"decision": "APPROVE", "reason": "NONE"}, rules,
+                      int(c["gap_timeout_ms"]), int(c["hold_capacity_per_hour"]))
+        night.stream.remember(1, status, body, canonical)
+        night.history[1] = copy.deepcopy(event)
+        night.stream.next_seq = 2
+        NIGHTS[sid] = night
+    return JSONResponse(body, status_code=status)
