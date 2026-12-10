@@ -114,4 +114,4 @@ python tests/run_all.py
 
 ## Before deployment
 
-Create a new GitHub repository after the problem release, commit the work during the contest, deploy this service to a public HTTPS host, and keep it available throughout evaluation. Add the deployed URL and commit hash to the submission. Include all AI tools used in the README if any are added later.
+Create a new GitHub repository after the problem release, commit the work during the contest, deploy this service to a public HTTPS host, and keep it available throughout evaluation. Add the deployed URL and commit hash to the submission. AI coding assistants used: OpenAI Codex and Claude.

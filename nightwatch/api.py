@@ -38,6 +38,16 @@ def _forget(sid: str, night: Night) -> None:
 
 @app.post("/decide")
 async def decide(request: Request):
+    try:
+        return await _decide(request)
+    except Exception:
+        # Last line of defence: a JSON error, never a plain-text 500.  Engine
+        # errors on valid events are already answered (and stored) inside the
+        # ordered stream, so anything reaching here came from a malformed body.
+        return JSONResponse({"error": "INVALID_FIELD"}, status_code=400)
+
+
+async def _decide(request: Request):
     """Decide one delivery.
 
     A validation failure answers 400 and never changes session state and

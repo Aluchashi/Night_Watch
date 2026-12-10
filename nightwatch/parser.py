@@ -93,7 +93,7 @@ def _outcome(low: str) -> tuple[str, str, bool, bool]:
 
 
 _OUTCOME_RES = [
-    r"\b(?:you\s+should\s+|we\s+should\s+|should\s+|we\s+)?(?:approv|hold|declin)\w*\s+(?:it|this|the (?:event|payment|transaction|transfer))\b(?:\s+for (?:the )?analysts?(?: to review)?)?",
+    r"\b(?:you\s+should\s+|we\s+should\s+|should\s+|we\s+)?(?:approv|hold|declin)\w*\s+(?:it|this|the (?:event|payment|transaction|transfer))\b(?:\s*\(?\s*for (?:the )?analysts?(?: to review)?\s*\)?)?",
     r"\b(?:it\s+(?:should|must|will)\s+be|it\s+is|it's)\s+(?:approved|held|declined)\b(?:\s+for (?:the )?analysts?)?",
     r"\bput it on hold\b(?:\s+for (?:the )?analysts?)?",
     r"\bas (?:an? )?(?:account takeover|mule activity|social engineering scam|card testing|dormant reactivation)\b",
@@ -439,9 +439,9 @@ def _feature(e: str) -> tuple[str | None, str]:
             if "MFS_CASHOUT" in kinds:
                 return "f.last_out_memo", e
             return "f.last_memo", e
-        if re.search(r"\bmethod\b|\bhow .*password\b.*\breset\b|\breset (?:by|via|through|using)\b", e) and "PASSWORD_RESET" in kinds:
+        if re.search(r"\bmethod\b|\bhow .*password\b.*\breset\b|\breset (?:by|via|through|using)\b|\b(?:done|made|carried out) (?:by|via|through|using)\b", e) and "PASSWORD_RESET" in kinds:
             return "f.last_reset_method", e
-        if re.search(r"\bnew device\b|\bdevice\b.*\b(?:moved|changed|switched) to\b", e) and "DEVICE_CHANGE" in kinds:
+        if re.search(r"\bnew device\b|\b(?:moved|changed|switched|went)\b.*\bto\b", e) and "DEVICE_CHANGE" in kinds:
             return "f.new_device", e
     if re.search(r"\b(?:number of|how many|total of|sum of|largest|biggest|highest)\b", e) and kinds:
         return UNDEFINED, e
@@ -456,7 +456,7 @@ _EVENT_FIELDS: list[tuple[str, str]] = [
     (r"beneficiary'?s? bank", "event.beneficiary.bank"),
     (r"beneficiary'?s? name", "event.beneficiary.name"),
     (r"beneficiar", "event.beneficiary.account_id"),
-    (r"merchant'?s? country|merchant (?:is )?(?:based|located)|country of the merchant|merchant .*country", "event.merchant.country"),
+    (r"merchant'?s? country|merchant (?:is )?(?:based|located)|country of the merchant|merchant .*country|merchant (?:is )?(?:in|from)\b", "event.merchant.country"),
     (r"merchant'?s? category|merchant category|merchant sells|category of the merchant|kind of merchant|type of merchant|merchant .*category", "event.merchant.category"),
     (r"merchant", "event.merchant.id"),
     (r"biller|kind of bill|type of bill|bill category|category of the bill|bill is for", "event.biller_category"),
@@ -486,6 +486,12 @@ _EVENT_FIELDS: list[tuple[str, str]] = [
     (r"event type|type of (?:the |this )?event|kind of event|(?:the event|this event|this|it) (?:is|was) an?\b|\bit's an?\b", "event.type"),
     (r"\baccount\b", "event.account_id"),
 ]
+
+
+# Attributes the keyword table never defines (Rule Language §1.6 item 5): such a leaf reads a
+# missing fact even when it also names something real ("the device's trust level").
+_UNDEFINED_WORDS = re.compile(r"\b(?:score|scores|rating|ratings|trust|reputation|risk|probability|confidence|velocity|"
+                              r"limit|tier|grade|level|levels|flagged|blacklist(?:ed)?|watchlist(?:ed)?)\b")
 
 
 def _builtin(e: str) -> str | None:
@@ -584,7 +590,7 @@ def _leaf(raw: str, ctx: _Ctx) -> dict:
         return typed
     fact, rest = _feature(e)
     if fact is None:
-        fact = _builtin(e) or _event_field(e) or UNDEFINED
+        fact = UNDEFINED if _UNDEFINED_WORDS.search(re.sub(r"§q\d+§", " ", e)) else (_builtin(e) or _event_field(e) or UNDEFINED)
         rest = e
     if "§missing§" in rest:
         return {"fact": fact, "op": "is_missing", "value": None}
