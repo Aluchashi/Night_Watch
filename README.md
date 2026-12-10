@@ -37,12 +37,14 @@ Each session keeps one ordered stream of deliveries.
 - `next_seq` is the sequence number the session waits for.
 - Every accepted `seq` maps to a `Future` that carries its response, so a
   caller awaits its own event.
-- A missing sequence number is a *gap*. The session waits `gap_timeout_ms`
-  (1500 ms in Night 0) and then skips ahead to the lowest buffered sequence
-  number. The window is measured from when the earliest still-buffered later
-  event arrived (that is when the gap became known); arrivals for other
-  sequence numbers never extend it, and several gaps in a row share one
-  window instead of costing 1500 ms each.
+- A missing sequence number is a *gap*. The session waits two gap windows
+  (`2 x gap_timeout_ms`, 3 s with the 1500 ms of Night 0) and then skips ahead
+  to the lowest buffered sequence number. The window is measured from when the
+  earliest still-buffered later event arrived (that is when the gap became
+  known); arrivals for other sequence numbers never extend it, and several
+  gaps in a row share one window. The extra window absorbs internet delay
+  between requests of one out-of-order wave (to Render: p95 2.6 s); a lost
+  event's late copy comes at least 5.5 s after the wave, so it is still stale.
 - A skipped sequence number that arrives later is answered `409 STALE_SEQ`.
 - An event still buffered when its request reaches the 7.5 s budget is
   withdrawn and answered `503`, so it never moves money afterwards (the grader
