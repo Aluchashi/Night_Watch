@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 EVENT_FIELDS: dict[str, tuple[str, ...]] = {
@@ -70,14 +70,20 @@ def validate(event: Any) -> str | None:
         for name,expected in schema.items():
             if name not in obj: return "MISSING_FIELD"
             value=obj[name]
-            if not isinstance(value,expected) or (name=="first_seen" and value is not None and not re.fullmatch(r"\d{4}-\d\d-\d\d",value)): return "INVALID_FIELD"
+            # null means missing, except first_seen where null is the documented "never paid".
+            if value is None and name!="first_seen": return "MISSING_FIELD"
+            if not isinstance(value,expected): return "INVALID_FIELD"
+            if name=="first_seen" and value is not None:
+                if not re.fullmatch(r"\d{4}-\d\d-\d\d",value): return "INVALID_FIELD"
+                try: date.fromisoformat(value)
+                except ValueError: return "INVALID_FIELD"
     if typ in MONEY:
         if not isinstance(event["account_id"], str): return "INVALID_FIELD"
         if type(event["amount"]) is not int or event["amount"] <= 0: return "INVALID_FIELD"
     if typ == "TRANSFER" and event.get("rail") not in {"NPSB", "BEFTN", "RTGS", "INTERNAL"}: return "INVALID_FIELD"
     if typ == "CARD_TXN" and event.get("entry_mode") not in {"ONLINE", "POS"}: return "INVALID_FIELD"
     if typ == "LOGIN" and type(event.get("success")) is not bool: return "INVALID_FIELD"
-    if typ == "ANALYST_VERDICT" and (type(event["ref_seq"]) is not int or event["verdict"] not in {"FRAUD", "LEGIT"}): return "INVALID_FIELD"
+    if typ == "ANALYST_VERDICT" and (type(event["ref_seq"]) is not int or event["ref_seq"] < 1 or event["verdict"] not in {"FRAUD", "LEGIT"}): return "INVALID_FIELD"
     string_fields={"rail","device_id","geo","memo","agent_id","card_id","entry_mode","biller_category","source","source_country","method","old_device_id","new_device_id","verdict"}
     for key in string_fields:
         if key in event and event[key] is not None and not isinstance(event[key],str): return "INVALID_FIELD"
@@ -95,5 +101,4 @@ def validate(event: Any) -> str | None:
             if not isinstance(account,dict): return "INVALID_FIELD"
             if any(k not in account or account[k] is None for k in ("account_id","customer_id","balance")): return "MISSING_FIELD"
             if not isinstance(account["account_id"],str) or not isinstance(account["customer_id"],str) or type(account["balance"]) is not int: return "INVALID_FIELD"
-    if typ=="ANALYST_VERDICT" and event["ref_seq"]>=event["seq"]: return "INVALID_FIELD"
     return None

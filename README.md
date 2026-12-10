@@ -11,7 +11,7 @@ pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-The service exposes `GET /health` and `POST /decide`. Per-session balances, rule state, event history, duplicate responses and holds are kept in process memory. Keep a single service process for a night; state is lost if the process restarts.
+The service exposes `GET /health` and `POST /decide`. Per-session balances, rule state, event history, duplicate responses and holds are kept in process memory. Run exactly one worker process (no `--workers N`): state is lost if the process restarts, and a second worker would not see the first one's nights. A finished night is dropped from memory 30 minutes after its `SESSION_END`.
 
 ## Code layout
 
@@ -19,7 +19,8 @@ The service exposes `GET /health` and `POST /decide`. Per-session balances, rule
 - `nightwatch/api.py`: FastAPI endpoints and session registry.
 - `nightwatch/schemas.py`: event constants and request validation.
 - `nightwatch/features.py`: history-based feature calculations.
-- `nightwatch/rules.py`: English rule translation and evaluation.
+- `nightwatch/parser.py`: translates the desk's English rule texts into compiled rules (outcome, all/any/not tree, fact/op/value leaves).
+- `nightwatch/rules.py`: built-in facts, rule evaluation and the `facts` block of responses.
 - `nightwatch/engine.py`: per-night ordering, ledger, holds and account state.
 - `check_night0.py`: replays the supplied sample against the running API.
 
@@ -38,7 +39,7 @@ The checker replays the seven deliveries, sends the out-of-order wave concurrent
 - Event validation and the documented response/error envelopes are implemented.
 - Sessions are isolated; event requests are buffered and processed in sequence with the configured gap timeout. Repeated events return the stored response.
 - The ledger handles incoming and outgoing money, internal transfers, analyst verdicts, hold capacity and account freezes.
-- A deterministic English rule-text translator, rule evaluator and feature calculator are included. Rule text follows the published conventions; inspect and extend `ALIASES` when adding supported natural phrases. The official rule language allows varied wording, so the translator should be checked against the supplied Night 0 rule texts and expanded before relying on it for hidden wording.
+- A deterministic English rule-text translator (`nightwatch/parser.py`), rule evaluator and feature calculator are included. The translator follows the desk conventions of Rule Language §1.7: it protects quoted values, value lists, boundary phrases and parentheses, splits the condition into an all/any/not tree, and recognises each leaf's keyword (features are matched by what they count, their event kinds, window, filter and whether the current event counts). A leaf that matches no keyword reads an undefined (always missing) fact instead of failing the ruleset. Hidden nights use other wording, so extend the recognisers when a new phrasing turns up.
 - No AI service/API is required by this implementation.
 
 ## Before deployment

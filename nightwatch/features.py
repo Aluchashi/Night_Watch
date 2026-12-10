@@ -19,7 +19,7 @@ FEATURES: dict[str, Feature] = {}
 def add(names: str, kinds: tuple[str, ...], key: str, window: int | None = None, agg: str = "count", current: bool = False, filt: str | None = None):
     for n in names.split(): FEATURES[n] = Feature(kinds, key, window, agg, current, filt)
 
-add("agents_90m", ("MFS_CASHOUT",), "account_id", 90, "distinct:event.agent_id", True)
+add("agents_90m", ("MFS_CASHOUT",), "account_id", 90, "distinct:agent_id", True)
 add("bills_20m", ("BILL_PAY",), "account_id", 20)
 add("card_30m", ("CARD_TXN",), "card_id", 30)
 add("card_cnt_5m", ("CARD_TXN",), "card_id", 5)
@@ -78,8 +78,9 @@ def feature_value(name: str, current: dict, history: list[dict]) -> Any:
         rows.append(e)
     agg = spec.agg
     if agg.startswith("distinct:"):
-        vals = {_event_key(e, agg.split(":",1)[1]) for e in rows}
-        vals.discard(None); return len(vals)
+        # Values of different types differ (1, True and "1" are three values).
+        vals = {(type(v).__name__, v) for v in (_event_key(e, agg.split(":",1)[1]) for e in rows) if v is not None}
+        return len(vals)
     if agg.startswith("sum:"): return sum(e[agg.split(":",1)[1]] for e in rows if type(e.get(agg.split(":",1)[1])) is int)
     if agg == "max": return max((e["amount"] for e in rows if type(e.get("amount")) is int), default=None)
     if agg.startswith("last:"):
