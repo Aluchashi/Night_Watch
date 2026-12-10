@@ -17,6 +17,10 @@ app = FastAPI(title="Night Watch", version="1.0.0")
 NIGHTS: dict[str,Night]={}
 NIGHTS_LOCK=asyncio.Lock()
 
+@app.get("/")
+async def root():
+    return {"name": "Night Watch API", "status": "ok", "health": "/health", "docs": "/docs"}
+
 @app.get("/health")
 async def health(): return {"status":"ok"}
 
